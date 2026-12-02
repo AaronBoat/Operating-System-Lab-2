@@ -1,111 +1,86 @@
-# CS 143A Project 3
+# CS143A Project 4 — Segmented Memory & Virtual Address Translation
 
-## 1. Introduction
+Builds on your Project 2/3 `kernel.py`. Implement a **best-fit segmented memory allocator** and an **MMU** that translates virtual to physical addresses.
 
-In this programming assignment, you will be building off your previous implementation in project 2. You must implement additional kernel syscalls and cpu interrupts. By the end of the project, you will implement synchronization primitives.
+- Language: Python (tested with 3.10.12). Standard library only; no third-party code.
+- Group assignment. Do not share final solutions outside your group.
+- Semaphores and mutexes are not used in this project. See [Choosing your starting point](#choosing-your-starting-point) below.
+- **Submit only `kernel.py`** (exact name) to Gradescope. Unlimited resubmissions; the latest one is graded.
 
-**Programming language:** The assignment will be implemented in Python.
-
-**Cooperation and third party code:** This is a **group** programming assignment, and your group should implement the code on your own. Your group may not share final solutions with anyone outside of your group, and your group must write up your own work, expressing it in your own words/notation. Third party code including libraries are not allowed (built in python libraries are fine).
-
-## 2. Environment setup
-
-The simulator runs using standard Python without any installed libraries. Your code will be graded with **Python 3.10.12**, so we recommend using [conda](https://docs.conda.io/en/latest/) to create an environment with exactly that version. If you do not have conda yet, install [Miniconda](https://docs.conda.io/en/latest/miniconda.html).
-
-If you already created the `cs143a` environment for project 1 or 2, you can reuse it: just run `conda activate cs143a`. Otherwise, from the project folder (the one containing `requirements.txt`), create and activate the environment:
+## Contents of this folder
 
 ```
-conda create --name cs143a --file requirements.txt
-conda activate cs143a
-python --version   # should print Python 3.10.12
+kernel.py             # starter kernel (your Project 3 kernel with the Project 4 changes applied)
+simulator.py          # new simulator (replaces the P3 one)
+simulations/          # *.json test inputs (replace the old ones)
+correct_output/       # expected logs, one per simulation
 ```
 
-Activate the environment (`conda activate cs143a`) every time you open a new terminal to work on the project.
+Simulations: `BestFit1-4`, `EnoughMemory1-2`, `NotEnoughMemory1-2`, `BadAddresses1-2`.
 
-You should avoid writing any code that is OS dependent as no test will require this and it could cause problems when grading.
+Run: `python simulator.py simulations/BestFit1.json out.txt [--no-student-logs]`, then diff `out.txt` against `correct_output/BestFit1.txt`.
+Put `kernel.py` in the same directory as `simulator.py`, because the simulator does `from kernel import Kernel, MMU`.
 
-## 3. Updating your code base
+## Choosing your starting point
 
-### 3.0 Starting point
+You have two options:
 
-Since this project builds on the previous one, you may use your old code as a starting point. If you do this, you must make some changes described in the next section. If you were unable to complete the second project or do not wish to use your original code, you may use the provided **`kernel.py`** in this folder, which is an implementation of project 2 with the changes from section 3.2 already made. It is highly recommended that you use your own code as a starting point as this will likely be easier.
+1. **Use the starter `kernel.py` in this folder.** It is a working Project 3 kernel that already has all the changes listed under "Required changes to `kernel.py`" below. The `MMU` is a stub that always returns `None`, so you only need to write the allocator and the translation.
+2. **Use your own kernel from Project 2 or 3.** You must apply the changes below yourself, and you must also **switch the Priority scheduler to the Project 4 rule** described next.
 
-### 3.1 Downloading the code
+### Priority rule change (Project 4)
 
-This project uses an upgraded simulator and has new simulations. The previous simulator **will not** be compatible with these new simulations. The new simulator (**`simulator.py`**), the new simulations (`simulations/`) and their correct output (`correct_output/`) are included in this folder. If you start from your own project 2 code, copy your **`kernel.py`** into this folder (replacing the provided one) and use the new **`simulator.py`**, simulations and correct output here instead of the ones from project 2.
+In Projects 2 and 3 the process with the **highest** priority number ran first. In Project 4 it is reversed:
 
-### 3.2 Updates to `kernel.py`
+> **The process with the LOWEST priority number has the highest priority** (priority 2 runs before priority 20). Ties still go to the lowest PID. The scheduler is still preemptive. This applies to Priority scheduling only and does not affect FCFS, RR or Multilevel. The starter `kernel.py` already uses the Project 4 rule.
 
-There are a few changes that need to be made to your **`kernel.py`** file. If these changes are not made, the simulator **will not** work. All changes are for the `Kernel` class in **`kernel.py`**. (If you use the provided implementation of project 2, all of the following changes will have been made already.)
+## Required changes to `kernel.py`
 
-The list of changes include a set of new methods:
+1. `Kernel.__init__`
+   ```python
+   def __init__(self, scheduling_algorithm: str, logger, mmu: "MMU", memory_size: int)
+   ```
+   `memory_size` is the total physical memory in bytes. `mmu` is the instance the simulator created.
 
-- `syscall_init_semaphore`
-- `syscall_semaphore_p`
-- `syscall_semaphore_v`
-- `syscall_init_mutex`
-- `syscall_mutex_lock`
-- `syscall_mutex_unlock`
+2. `Kernel.new_process_arrived`
+   ```python
+   def new_process_arrived(self, new_process: PID, priority: int, process_type: str,
+                           stack_memory_needed: int, heap_memory_needed: int) -> PID
+   ```
+   Sizes are in bytes. Return `-1` to reject the process if memory cannot be allocated.
 
-The actual changes:
+3. New class `MMU`, placed outside `Kernel` (e.g. at the bottom of the file). Do not rename it or change its signatures.
+   ```python
+   class MMU:
+       def __init__(self, logger):
+           pass
+       def translate(self, address: int, pid: PID) -> int | None:
+           return None   # None => segfault
+   ```
+   The simulator creates the `MMU` before the `Kernel`.
 
-**Entirely new methods (copy paste them at the bottom of your `kernel.py` class):**
+## What to implement
 
-```python
-# This method is triggered when the currently running process requests to initialize a new semaphore.
-# DO NOT rename or delete this method. DO NOT change its arguments.
-def syscall_init_semaphore(self, semaphore_id: int, initial_value: int):
-    return
+### 4.1 Best-fit allocator
 
-# This method is triggered when the currently running process calls p() on an existing semaphore.
-# DO NOT rename or delete this method. DO NOT change its arguments.
-def syscall_semaphore_p(self, semaphore_id: int) -> PID:
-    return self.running.pid
+- Each process has two separate regions, **stack** and **heap**. Each needs its own contiguous physical block, and the two blocks need not be adjacent.
+- Pick the **smallest hole** that is large enough. On a tie, pick the hole with the **lowest address**.
+- **Allocate the stack first, then the heap.** The order affects which holes are best.
+- A heap request of 0 bytes means no heap is allocated.
+- The first **10 MB (10485760 bytes)** is reserved for the kernel, so allocation starts at 0xA00000.
+- If either region does not fit, return `-1`. The simulator logs "Unable to allocate memory for new process. Dropping process." (Don't leave a half-allocated process behind: free the stack block if the heap fails.)
+- On process exit, free its segments. Adjacent free holes must be **coalesced** into one.
 
-# This method is triggered when the currently running process calls v() on an existing semaphore.
-# DO NOT rename or delete this method. DO NOT change its arguments.
-def syscall_semaphore_v(self, semaphore_id: int) -> PID:
-    return self.running.pid
+### 4.2 Virtual address translation (MMU)
 
-# This method is triggered when the currently running process requests to initialize a new mutex.
-# DO NOT rename or delete this method. DO NOT change its arguments.
-def syscall_init_mutex(self, mutex_id: int):
-    return
+- Stack: top at `0xEFFFFFFF`, **grows down**. A 1 MB stack covers `0xEFF00000`–`0xEFFFFFFF`.
+- Heap: starts at `0x20000000`, **grows up**. A 1 MB heap covers `0x20000000`–`0x200FFFFF`.
+- `translate(address, pid)` returns the physical address, which is the segment's physical base plus the offset into the segment.
+- If the address is not in the process's stack or heap range, return `None`. The simulator then logs a segfault and forcibly exits the process via `syscall_exit`.
 
-# This method is triggered when the currently running process calls lock() on an existing mutex.
-# DO NOT rename or delete this method. DO NOT change its arguments.
-def syscall_mutex_lock(self, mutex_id: int) -> PID:
-    return self.running.pid
+## How the simulator uses it
 
-# This method is triggered when the currently running process calls unlock() on an existing mutex.
-# DO NOT rename or delete this method. DO NOT change its arguments.
-def syscall_mutex_unlock(self, mutex_id: int) -> PID:
-    return self.running.pid
-```
-
-## 4. What to implement
-
-### 4.1 Semaphore / Mutex
-
-You must implement semaphores and mutexes for **FCFS**, **Priority**, and **RR** scheduling. (Note: This does not include the Multilevel scheduling algorithm. You will not need to implement semaphores or mutexes for this algorithm.)
-
-Before a semaphore or mutex is used, some process will call `syscall_init_semaphore` with the id of the new semaphore and its initial value. The same is true for mutexes (`syscall_init_mutex`), but they do not have an initial value.
-
-After being initialized, processes will call `p` and `v` for semaphores (`syscall_semaphore_p` / `syscall_semaphore_v`) or `lock` and `unlock` for mutexes (`syscall_mutex_lock` / `syscall_mutex_unlock`). According to the rules of semaphores and mutexes, processes should be prevented from executing appropriately: a process that is blocked must not run until it is released, and while it is blocked the kernel should run another process chosen by the current scheduling algorithm.
-
-When it comes time to continue the execution of a process according to the rules of semaphores and mutexes, the different scheduling algorithms have different rules:
-
-- **FCFS and RR:** release the process with the **lowest PID** that is blocked by this semaphore/mutex.
-- **Priority:** release the process that has the **highest priority** according to Priority scheduling (as in project 2, the highest priority is the **highest** priority number; ties are broken by the lowest PID).
-
-What happens after a process is released also depends on the scheduling algorithm:
-
-- **FCFS:** semaphores should be **non-preemptive**. Meaning, if a process that arrived before the currently running process is released, there should not be an immediate context switch to it. (Note: Mutexes will not be tested with FCFS as it does not really make sense. We will leave you to consider why that is true.)
-- **Priority:** the scheduler is still preemptive. The released process becomes ready again, and if it should now be running according to the Priority rules from project 2, switch to it immediately.
-- **RR:** the released process joins the **back** of the ready queue (it does not preempt the running process). When it is later scheduled, it starts a fresh 40 millisecond quantum.
-
-You can assume that no process will call `lock` on a mutex twice before calling `unlock`, and you can assume that `unlock` will only be called by a process that has previously locked the mutex.
-
-## 5. Submitting
-
-When submitting your code you should ONLY submit **`kernel.py`**. It must have this exact name. Upload this file to Gradescope. If after submitting you are unsatisfied with your score, you may submit again as many times as you like. We will only grade the most recent submission.
+- Memory sizes come from the JSON fields `needed_stack_memory_MB` (default 10) and `needed_heap_memory_MB` (default 0).
+- Total RAM comes from `memory_size_MB` (default 1000).
+- Accesses are listed in `memory_access` as `{"0xADDR": cpu_time}`. The simulator calls `mmu.translate(addr, pid)` when the process reaches that CPU time.
+- You can log with `logger.log(...)`. These lines appear as `#` lines in the log. Use `--no-student-logs` to suppress them when diffing.
