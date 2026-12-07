@@ -48,6 +48,7 @@ class Mutex:
 
 RR_QUANTUM_TICKS: int = 4
 ACTIVE_QUEUE_NUM_TICKS: int = 20
+KERNEL_RESERVED = 0xA00000
 
 MULTILEVEL: str = "Multilevel"
 RR: str = "RR"
@@ -89,11 +90,35 @@ class Kernel:
         self.semaphores = dict()
         self.mutexes = dict()
 
+        """
+        Allocator list describes free holes of memory.
+        Each tuple represents (start, size) and the list is initialized to (reserved, memory-reserved)
+        since fresh memory starts after the reserved area and its size is everything but the reserved space.
+        
+        allocations dict tracks which process belongs to which memory block
+        each entry is {PID, (stackbase, stacksize, heapbase, heapsize)}
+        """
+        self.holes: list[tuple[int, int]] = [(KERNEL_RESERVED, memory_size - KERNEL_RESERVED)]
+        self.allocations: dict[PID, tuple[int, int, int, int]] = {}
+
     # This function is triggered every time a new process has arrived.
     # new_process is this process's PID.
     # priority is the priority of new_process.
     # DO NOT rename or delete this method. DO NOT change its arguments.
     def new_process_arrived(self, new_process: PID, priority: int, process_type: str, stack_memory_needed: int, heap_memory_needed: int) -> PID:
+        stack_base = self.best_fit(stack_memory_needed)                                       # allocating for the stack
+        if stack_base is None: return -1
+        
+        heap_base = 0
+        if heap_memory_needed > 0:
+            heap_base = self.best_fit(heap_memory_needed)                                     # allocating for the heap
+            if heap_base is None:                                                             # best_fit() returns None when no hole is big enough for the heap
+                self.free_block(stack_base, stack_memory_needed)                              # need to free the stack block since heap wasn't successful
+                return -1
+
+        self.allocations[new_process] = (stack_base, stack_memory_needed, heap_base, heap_memory_needed)
+        
+        
         self.ready_queue.append(PCB(new_process, priority, process_type))
         if self.scheduling_algorithm == MULTILEVEL and self.running is self.idle_pcb:
             self.active_queue_num_ticks = 0
@@ -103,6 +128,13 @@ class Kernel:
     # This function is triggered every time the current process performs an exit syscall.
     # DO NOT rename or delete this method. DO NOT change its arguments.
     def syscall_exit(self) -> PID:
+        if self.running is not self.idle_pcb:
+            alloc = self.allocations.pop(self.running.pid, None)
+            if alloc:
+                stack_base, stack_size, heap_base, heap_size = alloc
+                self.free_block(stack_base, stack_size)
+                self.free_block(heap_base, heap_size)
+
         self.running = self.idle_pcb
         self.choose_next_process()
         return self.running.pid
@@ -283,13 +315,43 @@ class Kernel:
         return self.running.pid
 
 
+    """Allocator Helpers"""
+    def best_fit(self, size:int) -> int|None:
+        best_i = None
+        for i, (start, hole_size) in enumerate(self.holes):
+            if hole_size >= size:
+                if best_i is None or hole_size < self.holes[best_i][1]:                 # < instead of <= since self.holes is addressed sorted
+                    best_i = i                                                          # and we want to enforce the lowest address tiebreaker
+    
+        if best_i is None: return None
+        start, hole_size = self.holes[best_i]
+        if hole_size == size: del self.holes[best_i]                                    # exact fit -> remove the entire hole
+        else: self.holes[best_i] = (start + size, hole_size - size)                     # for non-exact fits, update the hole to start 'size' bytes later
+        return start                                                                    # and be 'size' bytes smaller
+
+
+    def free_block(self, start: int, size: int):
+        if size == 0: return
+        self.holes.append((start, size))                                                # add the free memory block
+        self.holes.sort()
+    
+        merged = [self.holes[0]]                                                        # merged is the new cleaned up list for coalescing free memory
+        for cur_start, cur_size in self.holes[1:]:                                      # skip the first memory hole since it's already in merged[]
+            prev_start, prev_size = merged[-1]
+            if prev_start + prev_size == cur_start:                                     # does the prev hole END where this hole STARTS?
+                merged[-1] = (prev_start, prev_size + cur_size)                         # if it does, update the hole in merged[] and coalesce it with this one
+            else: merged.append((cur_start, cur_size))                                  # if not, add to merged[] as a separate hole
+        self.holes = merged                                                             # update self.holes
+
+
 def exceeded_quantum(pcb: PCB) -> bool:
     if pcb.num_quantum_ticks >= RR_QUANTUM_TICKS:
         pcb.num_quantum_ticks = 0
         return True
     else:
         return False
-    
+
+
 # NOTE: in Project 4 the LOWEST priority number is the HIGHEST priority (unlike Projects 2/3).
 # Ties go to the lowest PID.
 def pop_max_priority(pcbs: list[PCB]) -> PCB:

@@ -1,0 +1,84 @@
+0.000s : Foreground process 1 arrived with priority 4 requesting 8.0MB of stack and 0.0MB of heap
+0.000s : Context switching to pid: 1
+
+0.004s : Process 1 tried to access virtual address 0xef800000 which caused a segfault
+0.004s : Process 1 has trapped and is forcefully exiting
+0.004s : Context switching to pid: 0
+
+0.023s : Foreground process 2 arrived with priority 25 requesting 20.0MB of stack and 0.0MB of heap
+0.023s : Context switching to pid: 2
+
+0.027s : Process 2 tried to access virtual address 0xeec00000 which caused a segfault
+0.027s : Process 2 has trapped and is forcefully exiting
+0.027s : Context switching to pid: 0
+
+0.045s : Foreground process 3 arrived with priority 6 requesting 3.0MB of stack and 0.0MB of heap
+0.045s : Context switching to pid: 3
+
+0.049s : Process 3 tried to access virtual address 0xefd00000 which caused a segfault
+0.049s : Process 3 has trapped and is forcefully exiting
+0.049s : Context switching to pid: 0
+
+0.100s : Foreground process 4 arrived with priority 35 requesting 44.0MB of stack and 0.0MB of heap
+0.100s : Context switching to pid: 4
+
+0.104s : Process 4 tried to access virtual address 0xed400000 which caused a segfault
+0.104s : Process 4 has trapped and is forcefully exiting
+0.104s : Context switching to pid: 0
+
+0.144s : Foreground process 5 arrived with priority 2 requesting 5.0MB of stack and 0.0MB of heap
+0.144s : Context switching to pid: 5
+
+0.148s : Process 5 tried to access virtual address 0xefb00000 which caused a segfault
+0.148s : Process 5 has trapped and is forcefully exiting
+0.148s : Context switching to pid: 0
+
+0.200s : Foreground process 6 arrived with priority 8 requesting 1.0MB of stack and 0.0MB of heap
+0.200s : Context switching to pid: 6
+
+0.204s : Process 6 tried to access virtual address 0xeff00000 which caused a segfault
+0.204s : Process 6 has trapped and is forcefully exiting
+0.204s : Context switching to pid: 0
+
+0.221s : Foreground process 7 arrived with priority 37 requesting 70.0MB of stack and 0.0MB of heap
+0.221s : Context switching to pid: 7
+
+0.225s : Process 7 tried to access virtual address 0xeba00000 which caused a segfault
+0.225s : Process 7 has trapped and is forcefully exiting
+0.225s : Context switching to pid: 0
+
+0.260s : Foreground process 8 arrived with priority 7 requesting 6.0MB of stack and 0.0MB of heap
+0.260s : Context switching to pid: 8
+
+0.264s : Process 8 tried to access virtual address 0xefa00000 which caused a segfault
+0.264s : Process 8 has trapped and is forcefully exiting
+0.264s : Context switching to pid: 0
+
+0.280s : Foreground process 9 arrived with priority 7 requesting 6.0MB of stack and 0.0MB of heap
+0.280s : Context switching to pid: 9
+
+0.284s : Process 9 tried to access virtual address 0xefa00000 which caused a segfault
+0.284s : Process 9 has trapped and is forcefully exiting
+0.284s : Context switching to pid: 0
+
+0.300s : Foreground process 10 arrived with priority 39 requesting 15.0MB of stack and 0.0MB of heap
+0.300s : Context switching to pid: 10
+
+0.304s : Process 10 tried to access virtual address 0xef100000 which caused a segfault
+0.304s : Process 10 has trapped and is forcefully exiting
+0.304s : Context switching to pid: 0
+
+0.321s : Foreground process 11 arrived with priority 35 requesting 2.0MB of stack and 0.0MB of heap
+0.321s : Context switching to pid: 11
+
+0.325s : Process 11 tried to access virtual address 0xefe00000 which caused a segfault
+0.325s : Process 11 has trapped and is forcefully exiting
+0.325s : Context switching to pid: 0
+
+0.333s : Foreground process 12 arrived with priority 35 requesting 1.0MB of stack and 0.0MB of heap
+0.333s : Context switching to pid: 12
+
+0.337s : Process 12 tried to access virtual address 0xeff00000 which caused a segfault
+0.337s : Process 12 has trapped and is forcefully exiting
+0.337s : Context switching to pid: 0
+
