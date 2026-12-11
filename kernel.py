@@ -1,32 +1,58 @@
 ### Fill in the following information before submitting
-# Group id: 11
-# Members: Yizhou Xu, Wendy Wu, Khang Tran
+# Group id: 
+# Members: 
 
 
 
 from collections import deque
+from dataclasses import dataclass
 
 # PID is just an integer, but it is used to make it clear when a integer is expected to be a valid PID.
 PID = int
 
+BACKGROUND: str = "Background"
+FOREGROUND: str = "Foreground"
+
 # This class represents the PCB of processes.
-# It is only here for your convinience and can be modified however you see fit.y
+# It is only here for your convinience and can be modified however you see fit.
 class PCB:
     pid: PID
     priority: int
+    num_quantum_ticks: int
     process_type: str
-    ticks_used: int
 
-    def __init__(self, pid: PID, priority: int, process_type: str="Foreground"):
+    def __init__(self, pid: PID, priority: int, process_type: str):
         self.pid = pid
         self.priority = priority
+        self.num_quantum_ticks = 0
         self.process_type = process_type
-        self.ticks_used = 0
 
-        # NOTE: process_type default here is Foreground but it doesn't have any meaning -> (FCFS, P, RR have no use for it)
-        #       The default argument is provided so the idle PCB constructor call in Kernel __init__ works
-        #       (I didn't want to change the init() arguments for Kernel)
+    def __str__(self):
+        return f"({self.pid}, {self.priority})"
 
+    def __repr__(self):
+        return f"({self.pid}, {self.priority})"
+
+# A counting semaphore. `waiting` holds the PCBs of processes blocked in p().
+@dataclass
+class Semaphore:
+    value: int
+    waiting: list[PCB]
+
+# A mutex is a binary semaphore that starts unlocked (value 1).
+class Mutex:
+    semaphore: Semaphore
+
+    def __init__(self):
+        self.semaphore = Semaphore(1, [])
+
+RR_QUANTUM_TICKS: int = 4
+ACTIVE_QUEUE_NUM_TICKS: int = 20
+
+MULTILEVEL: str = "Multilevel"
+RR: str = "RR"
+FCFS: str = "FCFS"
+PRIORITY: str = "Priority"
 
 # This class represents the Kernel of the simulation.
 # The simulator will create an instance of this object and use it to respond to syscalls and interrupts.
@@ -37,52 +63,152 @@ class Kernel:
     waiting_queue: deque[PCB]
     running: PCB
     idle_pcb: PCB
-
-    ## add timer count for RR
-    timer_count: int
+    fcfs_ready_queue: deque[PCB]
+    rr_ready_queue: deque[PCB]
+    active_queue: str
+    active_queue_num_ticks: int
+    semaphores: dict[int, Semaphore]
+    mutexes: dict[int, Mutex]
 
     # Called before the simulation begins.
-    # Use this method to initilize any variables you need throughout the simulation.
-    # logger is provided which allows you to include your own print statements in the
-    #   output logs. These will not impact grading. This can be done with its .log method
-    #   which accepts a string.
+    # Use this function to initilize any variables you need throughout the simulation.
     # DO NOT rename or delete this method. DO NOT change its arguments.
-    def __init__(self, scheduling_algorithm: str, logger):
+    def __init__(self, scheduling_algorithm: str, logger, mmu: "MMU", memory_size: int):
+        self.mmu = mmu
+        self.memory_size = memory_size
         self.scheduling_algorithm = scheduling_algorithm
         self.ready_queue = deque()
         self.waiting_queue = deque()
-        self.idle_pcb = PCB(0, 0)
+        self.idle_pcb = PCB(0, 0, "Foreground")
         self.running = self.idle_pcb
-    
-        self.timer_count = 0                    # Timer interrupts for RR scheduling
-        self.foreground_q = deque()             # Foreground queue using RR
-        self.background_q = deque()             # Background queue using FCFS
-        self.current_level = "Foreground"       # Level currently open
-        self.level_count = 0                    # Timer interrupts for ML scheduling
+        self.logger = logger
+        self.fcfs_ready_queue = deque()
+        self.rr_ready_queue = deque()
+        self.active_queue = FOREGROUND
+        self.active_queue_num_ticks = 0
+        self.semaphores = dict()
+        self.mutexes = dict()
 
-    # This method is triggered every time a new process has arrived.
-    # new_process is this process's PID.
-    # DO NOT rename or delete this method. DO NOT change its arguments.
-    def new_process_arrived(self, new_process: PID, priority: int, process_type: str) -> PID:
-        pcb = PCB(new_process, priority, process_type)
-        if self.scheduling_algorithm == "Multilevel":                           # Use foreground and background queues for ML scheduling
-            if process_type == "Foreground": self.foreground_q.append(pcb)
-            else: self.background_q.append(pcb)
-        else: self.ready_queue.append(pcb)                                      # Use ready_queue for other scheduling
+        self.free_holes = []
+
+        if memory_size > 0xA00000:
+            self.free_holes.append(
+                (0xA00000, memory_size - 0xA00000)
+            )
+
+        self.mmu.segments = {}
     
+    # Allocate memory using the best-fit algorithm
+    # Select the smallest available hole that can fit the requested size
+    # If there is multiple holes with same size, select one with lowest address
+    # return the physical base address or none if the allocation fails
+    def allocate_memory(self, size):
+        if size == 0:
+            return None
+
+        best_index = None
+
+        for i, (base, hole_size) in enumerate(self.free_holes):
+            if hole_size >= size:
+                if best_index is None:
+                    best_index = i
+                else:
+                    best_base, best_size = self.free_holes[best_index]
+
+                    if hole_size < best_size:
+                        best_index = i
+                    elif hole_size == best_size and base < best_base:
+                        best_index = i
+
+        if best_index is None:
+            return None
+
+        base, hole_size = self.free_holes.pop(best_index)
+
+        if hole_size > size:
+            self.free_holes.append(
+                (base + size, hole_size - size)
+            )
+
+        return base
+
+    # Releases an allocated memory block by adding it back to the free holes list
+    # Calls coalesce_memory() to merge adjacent free holes
+    def free_memory(self, base, size):
+        if size == 0:
+            return
+
+        self.free_holes.append((base, size))
+        self.coalesce_memory()
+
+    # Sorts free memory holes by their starting addresses
+    # Merges adjacent free holes into a single larger hole to reduce external fragmentation
+    def coalesce_memory(self):
+        self.free_holes.sort()
+
+        merged = []
+
+        for base, size in self.free_holes:
+            if merged:
+                prev_base, prev_size = merged[-1]
+
+                if prev_base + prev_size == base:
+                    merged[-1] = (prev_base, prev_size + size)
+                else:
+                    merged.append((base, size))
+            else:
+                merged.append((base, size))
+
+        self.free_holes = merged
+
+    # This function is triggered every time a new process has arrived.
+    # new_process is this process's PID.
+    # priority is the priority of new_process.
+    # DO NOT rename or delete this method. DO NOT change its arguments.
+    def new_process_arrived(self, new_process: PID, priority: int, process_type: str, stack_memory_needed: int, heap_memory_needed: int) -> PID:
+        stack_base = self.allocate_memory(stack_memory_needed)
+
+        if stack_base is None and stack_memory_needed > 0:
+            return -1
+
+        heap_base = None
+
+        if heap_memory_needed > 0:
+            heap_base = self.allocate_memory(heap_memory_needed)
+
+            if heap_base is None:
+                self.free_memory(stack_base, stack_memory_needed)
+                return -1
+
+        self.mmu.segments[new_process] = {
+            "stack": (stack_base, stack_memory_needed),
+            "heap": (heap_base, heap_memory_needed)
+        }
+
+        self.ready_queue.append(PCB(new_process, priority, process_type))
+        if self.scheduling_algorithm == MULTILEVEL and self.running is self.idle_pcb:
+            self.active_queue_num_ticks = 0
         self.choose_next_process()
         return self.running.pid  
 
-    # This method is triggered every time the current process performs an exit syscall.
+    # This function is triggered every time the current process performs an exit syscall.
     # DO NOT rename or delete this method. DO NOT change its arguments.
-    ## Todo: 
     def syscall_exit(self) -> PID:
-        self.timer_count = 0
+        pid = self.running.pid
+        segments = self.mmu.segments.pop(pid, None)
+
+        if segments is not None:
+            stack_base, stack_size = segments["stack"]
+            heap_base, heap_size = segments["heap"]
+
+            self.free_memory(stack_base, stack_size)
+            self.free_memory(heap_base, heap_size)
+
         self.running = self.idle_pcb
         self.choose_next_process()
         return self.running.pid
-    
-    # This method is triggered when the currently running process requests to change its priority.
+
+    # This function is triggered when the currently running process requests to change its priority.
     # DO NOT rename or delete this method. DO NOT change its arguments.
     def syscall_set_priority(self, new_priority: int) -> PID:
         self.running.priority = new_priority
@@ -91,157 +217,233 @@ class Kernel:
 
 
     # This is where you can select the next process to run.
-    # This method is not directly called by the simulator and is purely for your convinience.
-    # Feel free to modify this method as you see fit.
-    # It is not required to actually use this method but it is recommended.
+    # This function is not directly called by the simulator and is purely for your convinience.
+    # It is not required to actually use this function but it is recommended.
     def choose_next_process(self):
-        if not self.ready_queue and not self.foreground_q and not self.background_q:
-                return                                                      # Do nothing when all queues are empty
-        
-        if self.scheduling_algorithm == "FCFS":
-            if self.running is self.idle_pcb:
-                self.running = self.ready_queue.popleft()
+        if self.scheduling_algorithm == FCFS:
+            self.fcfs_chose_next_process(self.ready_queue)
+        elif self.scheduling_algorithm == PRIORITY:
+            if len(self.ready_queue) == 0:
+                return
 
-
-        elif self.scheduling_algorithm == "Priority":
-            candidate = self.ready_queue[0]
-
-            for process in self.ready_queue:                                # Find the highest priority process from the ready_queue,
-                if process.priority > candidate.priority:                   # then compare it with the current running process
-                    candidate = process
-                elif process.priority == candidate.priority:                # If same priority, compare by PID (lower PID wins)
-                    if process.pid < candidate.pid:
-                        candidate = process
-            if self.running is self.idle_pcb:                               # If CPU is idle, run the candidate process
-                self.ready_queue.remove(candidate)
-                self.running = candidate
-            elif self.running.priority < candidate.priority:                # If cpu not idle, check if the current running priority
-                self.ready_queue.remove(candidate)                          # is smaller than the candidate priority
+            if self.running is not self.idle_pcb:
                 self.ready_queue.append(self.running)
-                self.running = candidate
-            elif self.running.priority == candidate.priority:               # If same priority we need to check pid
-                if candidate.pid < self.running.pid:
-                    self.ready_queue.remove(candidate)
-                    self.ready_queue.append(self.running)
-                    self.running = candidate
 
+            next_process = pop_max_priority(self.ready_queue)
+            self.running = next_process
+        elif self.scheduling_algorithm == RR:
+            self.rr_chose_next_process(self.ready_queue)
+        elif self.scheduling_algorithm == MULTILEVEL:
+            # Move everything in standard ready queue to proper queues
+            while len(self.ready_queue) > 0:
+                pcb = self.ready_queue.popleft()
+                if pcb.process_type == FOREGROUND:
+                    self.rr_ready_queue.append(pcb)
+                elif pcb.process_type == BACKGROUND:
+                    self.fcfs_ready_queue.append(pcb)
+                else:
+                    print("Unknown process type")
 
-        elif self.scheduling_algorithm == "RR":
+            if self.active_queue == FOREGROUND:
+                # RR queue
+                self.rr_chose_next_process(self.rr_ready_queue)
+            elif self.active_queue == BACKGROUND:
+                # FCFS queue
+                self.fcfs_chose_next_process(self.fcfs_ready_queue)
             if self.running is self.idle_pcb:
-                self.running = self.ready_queue.popleft()
-
-
-        elif self.scheduling_algorithm == "Multilevel":
-            if self.running is not self.idle_pcb: return                    # Arrivals don't preempt when the CPU is busy
-            if self.current_level == "Foreground":
-                current_q, other_q, other_level = self.foreground_q, self.background_q, "Background"
-            else:
-                current_q, other_q, other_level = self.background_q, self.foreground_q, "Foreground"
-
-            if current_q: self.running = current_q.popleft()                # Run the process if the current queue has one
-            elif other_q:                                                   # If current queue empty and other queue not empty
-                self.current_level = other_level                            # Switch levels, reset timers, and run the available processs
-                self.level_count = 0
-                self.running = other_q.popleft()
-            else: return                                                    # Idle if both queues are empty
-            self.timer_count = self.running.ticks_used                      # Restore the RR timer count that was saved
-            self.running.ticks_used = 0
-    
-        
-        else:    
+                self.switch_active_queue()
+                if self.active_queue == FOREGROUND:
+                    # RR queue
+                    self.rr_chose_next_process(self.rr_ready_queue)
+                elif self.active_queue == BACKGROUND:
+                    # FCFS queue
+                    self.fcfs_chose_next_process(self.fcfs_ready_queue)
+        else:
             print("Unknown scheduling algorithm")
 
+    def rr_chose_next_process(self, queue: deque[PCB]):
+        if self.running is self.idle_pcb:
+            if len(queue) == 0:
+                return
 
-    # This method represents the hardware timer interrupt.
-    # It is triggered every 10 milliseconds and is the only way our kernel can track passing time.
+            self.running = queue.popleft()
+        elif exceeded_quantum(self.running):
+            queue.append(self.running)
+            self.running = queue.popleft()
+
+    def fcfs_chose_next_process(self, queue: deque[PCB]):
+        if len(queue) == 0:
+            return
+
+        if self.running is self.idle_pcb:
+            self.running = queue.popleft()
+
+    def switch_active_queue(self):
+        self.active_queue_num_ticks = 0
+        if self.active_queue == FOREGROUND:
+            if len(self.fcfs_ready_queue) == 0:
+                return
+            self.logger.log(f"Switching queue to Background")
+            if self.running is not self.idle_pcb:
+                if exceeded_quantum(self.running):
+                    self.rr_ready_queue.append(self.running)
+                    self.running = self.idle_pcb
+                else:
+                    self.rr_ready_queue.appendleft(self.running)
+                    self.running = self.idle_pcb
+            self.active_queue = BACKGROUND
+        elif self.active_queue == BACKGROUND:
+            if len(self.rr_ready_queue) == 0:
+                return
+            self.logger.log(f"Switching queue to Foreground")
+            if self.running is not self.idle_pcb:
+                self.fcfs_ready_queue.appendleft(self.running)
+                self.running = self.idle_pcb
+            self.active_queue = FOREGROUND
+        else:
+            print("Unknown active queue")
+
+    # This function represents the hardware timer interrupt.
+    # It is triggered every 10 milliseconds and is the only way a kernel can track passing time.
     # Do not use real time to track how much time has passed as time is simulated.
     # DO NOT rename or delete this method. DO NOT change its arguments.
     def timer_interrupt(self) -> PID:
-        if self.scheduling_algorithm == "RR":                               # timer_interrupt() gets called in simulator.py
-            if self.running != self.idle_pcb:                               # Modify timer_count when ALGO=RR to simulate RR time quantum
-                self.timer_count += 1
-                if(self.timer_count == 4):
-                    self.timer_count = 0
-                    self.ready_queue.append(self.running)
-                    self.running = self.idle_pcb
-                    self.choose_next_process()
-            else:
-                self.timer_count = 0
-        elif self.scheduling_algorithm == "Multilevel":                     # Separate method for ML scheduling since it handles 2 timers
-            self.multilevel_timer()                                         # One timer for RR switching and another for window switching
+        self.running.num_quantum_ticks += 1
+        self.active_queue_num_ticks += 1
+        if self.scheduling_algorithm == RR:
+            self.choose_next_process()
+        elif self.scheduling_algorithm == MULTILEVEL:
+            if self.active_queue_num_ticks >= ACTIVE_QUEUE_NUM_TICKS:
+                self.switch_active_queue()
+            self.choose_next_process()
+        return self.running.pid 
+
+    # Shared by semaphore p() and mutex lock().
+    # If a unit is available, take it and keep running. Otherwise block the running
+    # process on this semaphore and let the scheduler pick another process.
+    def semaphore_p(self, semaphore: Semaphore):
+        if semaphore.value > 0:
+            semaphore.value -= 1
+            return
+        semaphore.waiting.append(self.running)
+        self.running = self.idle_pcb
+        self.choose_next_process()
+
+    # Shared by semaphore v() and mutex unlock().
+    # If nobody is waiting, return the unit. Otherwise hand it directly to one waiting
+    # process (so the value does not change) and make that process ready again:
+    #   - Priority: release the highest-priority waiter (ties -> lowest PID); because
+    #     Priority is preemptive, choose_next_process may switch to it immediately.
+    #   - FCFS / RR: release the waiter with the lowest PID. It joins the back of the
+    #     ready queue and does not preempt the running process. Its quantum counter is
+    #     reset so that under RR it gets a fresh 40 ms quantum when it next runs.
+    def semaphore_v(self, semaphore: Semaphore):
+        if len(semaphore.waiting) == 0:
+            semaphore.value += 1
+            return
+        if self.scheduling_algorithm == PRIORITY:
+            released = pop_max_priority(semaphore.waiting)
+        else:
+            released = pop_min_pid(semaphore.waiting)
+        released.num_quantum_ticks = 0
+        self.ready_queue.append(released)
+        self.choose_next_process()
+
+    # This method is triggered when the currently running process requests to initialize a new semaphore.
+    # DO NOT rename or delete this method. DO NOT change its arguments.
+    def syscall_init_semaphore(self, semaphore_id: int, initial_value: int):
+        self.semaphores[semaphore_id] = Semaphore(initial_value, [])
+
+    # This method is triggered when the currently running process calls p() on an existing semaphore.
+    # DO NOT rename or delete this method. DO NOT change its arguments.
+    def syscall_semaphore_p(self, semaphore_id: int) -> PID:
+        self.semaphore_p(self.semaphores[semaphore_id])
+        return self.running.pid
+
+    # This method is triggered when the currently running process calls v() on an existing semaphore.
+    # DO NOT rename or delete this method. DO NOT change its arguments.
+    def syscall_semaphore_v(self, semaphore_id: int) -> PID:
+        self.semaphore_v(self.semaphores[semaphore_id])
+        return self.running.pid
+
+    # This method is triggered when the currently running process requests to initialize a new mutex.
+    # DO NOT rename or delete this method. DO NOT change its arguments.
+    def syscall_init_mutex(self, mutex_id: int):
+        self.mutexes[mutex_id] = Mutex()
+
+    # This method is triggered when the currently running process calls lock() on an existing mutex.
+    # DO NOT rename or delete this method. DO NOT change its arguments.
+    def syscall_mutex_lock(self, mutex_id: int) -> PID:
+        self.semaphore_p(self.mutexes[mutex_id].semaphore)
+        return self.running.pid
+
+    # This method is triggered when the currently running process calls unlock() on an existing mutex.
+    # DO NOT rename or delete this method. DO NOT change its arguments.
+    def syscall_mutex_unlock(self, mutex_id: int) -> PID:
+        self.semaphore_v(self.mutexes[mutex_id].semaphore)
         return self.running.pid
 
 
-    # Custom method to manage RR and window timers for ML scheduling
-    def multilevel_timer(self):
-        # If the CPU is idle, start all timers fresh
-        if self.running is self.idle_pcb:                                   
-            self.timer_count = 0
-            self.level_count = 0
-            return
+def exceeded_quantum(pcb: PCB) -> bool:
+    if pcb.num_quantum_ticks >= RR_QUANTUM_TICKS:
+        pcb.num_quantum_ticks = 0
+        return True
+    else:
+        return False
 
-        # 1: Record 10ms for both level windows (max 200ms/20ct)
-        self.level_count += 1
-        if self.current_level == "Foreground": self.timer_count += 1        # Foreground uses RR -> increment timer_count
+# NOTE: in Project 4 the LOWEST priority number is the HIGHEST priority (unlike Projects 2/3).
+# Ties go to the lowest PID.
+def pop_max_priority(pcbs: list[PCB]) -> PCB:
+    max_index = 0
+    for i in range(1, len(pcbs)):
+        process = pcbs[i]
+        if process.priority < pcbs[max_index].priority:
+            max_index = i
+        elif process.priority == pcbs[max_index].priority and process.pid < pcbs[max_index].pid:
+            max_index = i
+    popped = pcbs[max_index]
+    del pcbs[max_index]
+    return popped
 
-        # 2: Check if the current level window time is up
-        switched = False
-        if self.level_count == 20:                                          
-            self.level_count = 0
-            if self.current_level == "Foreground": other_q = self.background_q
-            else: other_q = self.foreground_q
+def pop_min_pid(pcbs: list[PCB]):
+    lowest_pid_i = 0
+    for i in range(1, len(pcbs)):
+        if pcbs[i].pid < pcbs[lowest_pid_i].pid:
+            lowest_pid_i = i
+    popped = pcbs[lowest_pid_i]
+    del pcbs[lowest_pid_i]
+    return popped
 
-            if other_q:                                                     # Switch if the other level has work
-                if self.current_level == "Foreground":                      # Requeue the process before switching
-                    if self.timer_count >= 4:                               # Quantum already used up -> normal RR, queue at end
-                        self.foreground_q.append(self.running)
-                    else:                                                   # Cut off mid-quantum -> resume first, keep RR timer progress
-                        self.running.ticks_used = self.timer_count          # Save RR timer progress
-                        self.foreground_q.appendleft(self.running)          # Queue at front to resume this process first
-                    self.current_level = "Background"
-                else:
-                    self.background_q.appendleft(self.running)              # FCFS requeues processes being worked on at the start
-                    self.current_level = "Foreground"
-                self.timer_count = 0
-                self.running = self.idle_pcb
-                self.choose_next_process()
-                switched = True
 
-        # 3. Check if RR timer is up
-        if not switched and self.current_level == "Foreground" and self.timer_count == 4:
-            self.timer_count = 0
-            self.foreground_q.append(self.running)                          # same logic as timer_interrupt() but
-            self.running = self.idle_pcb                                    # using foreground_q instead of ready_queue
-            self.choose_next_process()
+# This class represents the MMU of the simulation.
+# The simulator will create an instance of this object and use it to translate memory accesses.
+# DO NOT modify the name of this class or remove it.
+class MMU:
+    # Called before the simulation begins (even before kernel __init__).
+    # Use this function to initialize any variables you need throughout the simulation.
+    # DO NOT rename or delete this method. DO NOT change its arguments.
+    def __init__(self, logger):
+        self.logger = logger
+        self.segments = {}
 
-# testing (move simulator.py into main dir first): python3 simulator.py simulator_p2/simulations/Multilevel1.json output.txt
+    # Translate the virtual address to its physical address.
+    # If it is not a valid address for the given process, return None which will cause a segmentation fault.
+    # If it is valid, translate the given virtual address to its physical address.
+    # DO NOT rename or delete this method. DO NOT change its arguments.
+    def translate(self, address: int, pid: PID) -> int | None:
+        if pid not in self.segments:
+            return None
+        stack_base, stack_size = self.segments[pid]["stack"]
+        heap_base, heap_size = self.segments[pid]["heap"]
+        stack_top = 0xEFFFFFFF
+        stack_bottom = stack_top - stack_size + 1
+        heap_start = 0x20000000
 
-# This method is triggered when the currently running process requests to initialize a new semaphore.
-# DO NOT rename or delete this method. DO NOT change its arguments.
-def syscall_init_semaphore(self, semaphore_id: int, initial_value: int):
-    return
+        if stack_size > 0 and stack_bottom <= address <= stack_top:
+            return stack_base + (address - stack_bottom)
 
-# This method is triggered when the currently running process calls p() on an existing semaphore.
-# DO NOT rename or delete this method. DO NOT change its arguments.
-def syscall_semaphore_p(self, semaphore_id: int) -> PID:
-    return self.running.pid
+        if heap_size > 0 and heap_start <= address < heap_start + heap_size:
+            return heap_base + (address - heap_start)
 
-# This method is triggered when the currently running process calls v() on an existing semaphore.
-# DO NOT rename or delete this method. DO NOT change its arguments.
-def syscall_semaphore_v(self, semaphore_id: int) -> PID:
-    return self.running.pid
-
-# This method is triggered when the currently running process requests to initialize a new mutex.
-# DO NOT rename or delete this method. DO NOT change its arguments.
-def syscall_init_mutex(self, mutex_id: int):
-    return
-
-# This method is triggered when the currently running process calls lock() on an existing mutex.
-# DO NOT rename or delete this method. DO NOT change its arguments.
-def syscall_mutex_lock(self, mutex_id: int) -> PID:
-    return self.running.pid
-
-# This method is triggered when the currently running process calls unlock() on an existing mutex.
-# DO NOT rename or delete this method. DO NOT change its arguments.
-def syscall_mutex_unlock(self, mutex_id: int) -> PID:
-    return self.running.pid
+        return None
+    
